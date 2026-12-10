@@ -1,19 +1,19 @@
 {
-  "title": "A Gift for Mason",
-  "description": "Mason has his eye on something oddly specific. Bring him the Choso plush and hand it to him yourself.",
+  "title": "A Little Light for Town",
+  "description": "Kai is gathering ordinary torches for people who need light around town. Bring him eight torches.",
   "category": "main",
   "repeatable": false,
   "auto_turn_in": false,
   "min_cyber_level": 1,
   "objectives": [
     {
-      "id": "give_choso_plush",
+      "id": "give_town_torches",
       "type": "deliver_item",
-      "target": "cybernpc:choso_plush",
+      "target": "minecraft:torch",
       "npc": "mason",
-      "count": 1,
+      "count": 8,
       "consume": true,
-      "description": "Hand Mason the Choso Plush"
+      "description": "Hand Kai eight torches."
     }
   ],
   "rewards": {
