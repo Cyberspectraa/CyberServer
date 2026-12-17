@@ -1,3 +1,7 @@
+## CyberServer 0.2.11
+
+Write a Letter now opens a private alphabetical Minecraft recipient picker, 25 entries per page, with manual username fallback. The directory uses current-world playerdata UUIDs, saved name cache and login events; historical names that cannot be recovered are indexed when the player next joins. Existing server-side recipient validation and postal queue are unchanged. Existing panels work; rerun /mailpanel to refresh the instructions. No new credentials or permissions.
+
 # Current update: CyberServer 0.2.10
 
 Install alongside the current CyberLife bundle on the dedicated server. The bundle retains mod ID cybernpc and its physical postal importer. Do not install the old standalone CyberNpc or start the old Node prototype.

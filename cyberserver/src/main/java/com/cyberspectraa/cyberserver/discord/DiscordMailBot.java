@@ -47,12 +47,16 @@ public final class DiscordMailBot {
     private static final String API = "https://discord.com/api/v10";
     private static final String COMPOSE = "cyberserver:mail:compose";
     private static final String SUBMIT = "cyberserver:mail:send";
+    private static final String PICK = "cyberserver:mail:pick";
+    private static final String PAGE = "cyberserver:mail:page:";
+    private static final String MANUAL = "cyberserver:mail:manual";
     private static final long MIN_INTERVAL = 120_000L;
     private static final long HOUR = 3_600_000L;
     private static final int MAX_PER_HOUR = 6;
     private static DiscordMailBot instance;
 
     private final DiscordMailConfig config;
+    private final DiscordRecipientDirectory directory;
     private final DiscordMailSpool spool;
     private final HttpClient http;
     private final ScheduledExecutorService tasks;
@@ -71,8 +75,9 @@ public final class DiscordMailBot {
     private long sequence = -1L;
     private int consecutiveFailures;
 
-    private DiscordMailBot(DiscordMailConfig config) {
+    private DiscordMailBot(DiscordMailConfig config, net.minecraft.server.MinecraftServer server) {
         this.config = config;
+        this.directory = new DiscordRecipientDirectory(server);
         this.spool = new DiscordMailSpool(config.spoolDir());
         this.http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(12))
@@ -110,8 +115,14 @@ public final class DiscordMailBot {
                     npcVersion);
             return;
         }
-        instance = new DiscordMailBot(config);
+        instance = new DiscordMailBot(config,event.getServer());
         instance.start();
+    }
+
+    @SubscribeEvent
+    public static synchronized void onPlayerJoin(net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedInEvent event) {
+        if(instance!=null && event.getEntity() instanceof net.minecraft.server.level.ServerPlayer player)
+            instance.directory.joined(player);
     }
 
     private static boolean hasPostalImporter(String version) {
@@ -336,9 +347,10 @@ public final class DiscordMailBot {
         int type = integer(body, "type");
         JsonObject data = object(body, "data");
         if (data == null) return;
+        String custom = string(data,"custom_id");
         boolean mailInteraction = (type == 2 && "mailpanel".equals(string(data, "name")))
-                || (type == 3 && COMPOSE.equals(string(data, "custom_id")))
-                || (type == 5 && SUBMIT.equals(string(data, "custom_id")));
+                || (type == 3 && (COMPOSE.equals(custom)||PICK.equals(custom)||MANUAL.equals(custom)||custom.startsWith(PAGE)))
+                || (type == 5 && (SUBMIT.equals(custom)||custom.startsWith(SUBMIT+":")));
         if (!mailInteraction) return;
         if (!config.mailChannelId().isBlank()
                 && !config.mailChannelId().equals(string(body, "channel_id"))) {
@@ -351,9 +363,18 @@ public final class DiscordMailBot {
             boolean permitted = member != null && canManageGuild(string(member, "permissions"));
             callback(body, permitted ? panelResponse()
                     : messageResponse("Only server staff can place the postal panel.", true));
-        } else if (type == 3 && COMPOSE.equals(string(data, "custom_id"))) {
-            callback(body, modalResponse());
-        } else if (type == 5 && SUBMIT.equals(string(data, "custom_id"))) {
+        } else if (type == 3 && COMPOSE.equals(custom)) {
+            callback(body, picker(0,false));
+        } else if(type==3 && custom.startsWith(PAGE)) {
+            int page=0; try{page=Integer.parseInt(custom.substring(PAGE.length()));}catch(NumberFormatException ignored){}
+            callback(body,picker(page,true));
+        } else if(type==3 && MANUAL.equals(custom)) {
+            callback(body,modalResponse(null));
+        } else if(type==3 && PICK.equals(custom)) {
+            String recipient="";
+            try{recipient=array(data,"values").get(0).getAsString();}catch(RuntimeException ignored){}
+            callback(body,!directory.entries().contains(recipient)?messageResponse("That recipient is no longer listed. Open the post office again.",true):modalResponse(recipient));
+        } else if (type == 5) {
             submitLetter(body, data);
         }
     }
@@ -376,6 +397,11 @@ public final class DiscordMailBot {
         Map<String, String> fields = modalFields(data);
 
         String recipient = fields.getOrDefault("recipient", "").trim();
+        String custom=string(data,"custom_id");
+        if(custom.startsWith(SUBMIT+":")) {
+            recipient=custom.substring(SUBMIT.length()+1);
+            if(!directory.entries().contains(recipient)){callback(body,messageResponse("Recipient no longer listed. Open the post office again.",true));return;}
+        }
         // Minecraft letter text is single-line. Normalise Discord paragraphs instead of rejecting them.
         String message = fields.getOrDefault("message", "").replace('\r', ' ').replace('\n', ' ').trim();
         if (!discordId.matches("[0-9]{15,22}") || !validText(sender, 32)
@@ -492,7 +518,7 @@ public final class DiscordMailBot {
         embed.addProperty("color", 0x795938);
         embed.addProperty("description",
                 "Send a letter to someone on the island.\n\n"
-                        + "Press **Write a Letter**, enter their Minecraft username and your "
+                        + "Press **Write a Letter**, choose a Minecraft recipient and write your "
                         + "message. Your Discord username will appear as the sender. "
                         + "A Minecraft Courier collects it from the Drop Box and delivers "
                         + "it to the player or their letterbox.\n\n"
@@ -508,13 +534,45 @@ public final class DiscordMailBot {
         return response(4, data);
     }
 
-    private static JsonObject modalResponse() {
+    private JsonObject picker(int requested,boolean update) {
+        var entries=directory.entries();
+        int pages=Math.max(1,(entries.size()+24)/25);
+        int page=Math.max(0,Math.min(pages-1,requested));
+        JsonObject data=new JsonObject();
+        data.addProperty("content",entries.isEmpty()?"No saved player names yet. You can type a known Minecraft username.":"Choose a recipient — page "+(page+1)+" / "+pages+". Offline players are included.");
+        if(!update)data.addProperty("flags",64);
+        data.add("allowed_mentions",noMentions());
+        JsonArray rows=new JsonArray();
+        if(!entries.isEmpty()){
+            JsonObject select=new JsonObject();select.addProperty("type",3);select.addProperty("custom_id",PICK);
+            select.addProperty("placeholder","Choose a Minecraft recipient");
+            JsonArray choices=new JsonArray();
+            for(int i=page*25;i<Math.min(entries.size(),page*25+25);i++){
+                JsonObject choice=new JsonObject();choice.addProperty("label",entries.get(i));choice.addProperty("value",entries.get(i));choices.add(choice);
+            }
+            select.add("options",choices);
+            JsonArray controls=new JsonArray();controls.add(select);rows.add(row(controls));
+        }
+        JsonArray buttons=new JsonArray();
+        if(pages>1){buttons.add(pickerButton("Previous",PAGE+(page-1),page==0));buttons.add(pickerButton("Next",PAGE+(page+1),page+1==pages));}
+        buttons.add(pickerButton("Type username",MANUAL,false));rows.add(row(buttons));
+        data.add("components",rows);
+        return response(update?7:4,data);
+    }
+    private static JsonObject row(JsonArray controls){
+        JsonObject row=new JsonObject();row.addProperty("type",1);row.add("components",controls);return row;
+    }
+    private static JsonObject pickerButton(String label,String id,boolean disabled){
+        JsonObject b=new JsonObject();b.addProperty("type",2);b.addProperty("style",2);b.addProperty("custom_id",id);
+        b.addProperty("label",label);b.addProperty("disabled",disabled);return b;
+    }
+    private static JsonObject modalResponse(String recipient) {
         JsonArray rows = new JsonArray();
-        rows.add(input("recipient", "Minecraft recipient username", 1, 3, 16));
+        if(recipient==null) rows.add(input("recipient", "Minecraft recipient username", 1, 3, 16));
         rows.add(input("message", "Your letter (max 256 characters)", 2, 1, 256));
         JsonObject data = new JsonObject();
-        data.addProperty("custom_id", SUBMIT);
-        data.addProperty("title", "Write a Letter");
+        data.addProperty("custom_id", recipient==null?SUBMIT:SUBMIT+":"+recipient);
+        data.addProperty("title", recipient==null?"Write a Letter":"Letter to "+recipient);
         data.add("components", rows);
         return response(9, data);
     }
