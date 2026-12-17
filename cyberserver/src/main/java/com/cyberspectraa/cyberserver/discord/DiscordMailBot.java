@@ -61,6 +61,9 @@ public final class DiscordMailBot {
 
     private volatile boolean running;
     private volatile boolean online;
+    private volatile boolean panelRegistered;
+    private volatile int registrationStatus;
+    private boolean registering;
     private boolean connecting;
     private volatile WebSocket socket;
     private ScheduledFuture<?> heartbeatTask;
@@ -133,9 +136,15 @@ public final class DiscordMailBot {
         if (instance == null) {
             return "Discord post office is disabled, unconfigured, or CyberNpc is unavailable.";
         }
-        return instance.online
-                ? "Discord post office is connected. Staff can use /mailpanel in Discord."
-                : "Discord post office is configured but still connecting or reconnecting.";
+        String connection = !instance.online ? "connecting/reconnecting"
+                : instance.panelRegistered ? "connected; /mailpanel registered"
+                : instance.registrationStatus > 0
+                    ? "connected; /mailpanel registration returned HTTP " + instance.registrationStatus
+                    : "connected; checking /mailpanel registration";
+        return "Discord post office: " + connection
+                + " | " + instance.spool.status()
+                + " | " + (instance.config.mailChannelId().isBlank()
+                    ? "any guild channel" : "restricted mail channel") + ".";
     }
 
     @SubscribeEvent
@@ -150,7 +159,6 @@ public final class DiscordMailBot {
         running = true;
         tasks.execute(() -> {
             CyberServer.LOGGER.info("CyberServer Discord post office starting (server-only)");
-            registerPanelCommand();
             connect();
         });
     }
@@ -170,6 +178,8 @@ public final class DiscordMailBot {
      * server's unrelated Discord commands.
      */
     private void registerPanelCommand() {
+        if (!running || !online || registering || panelRegistered) return;
+        registering = true;
         JsonObject data = new JsonObject();
         data.addProperty("name", "mailpanel");
         data.addProperty("type", 1);
@@ -177,7 +187,22 @@ public final class DiscordMailBot {
         data.addProperty("default_member_permissions", "32"); // Manage Guild
         String endpoint = API + "/applications/" + config.applicationId()
                 + "/guilds/" + config.guildId() + "/commands";
-        post(endpoint, data, true, "register /mailpanel");
+        post(endpoint, data, true, "register /mailpanel").thenAccept(status -> {
+            if (!running) return;
+            try {
+                tasks.execute(() -> {
+                    registering = false;
+                    registrationStatus = status;
+                    panelRegistered = status >= 200 && status < 300;
+                    if (panelRegistered) CyberServer.LOGGER.info("Discord /mailpanel registration succeeded");
+                    // Transient errors retry; bad permissions/credentials require an operator fix.
+                    else if (running && (status == 0 || status == 429 || status >= 500))
+                        tasks.schedule(this::registerPanelCommand, 60, TimeUnit.SECONDS);
+                });
+            } catch (java.util.concurrent.RejectedExecutionException ignored) {
+                // Shutdown raced with the HTTP response.
+            }
+        });
     }
 
     private void connect() {
@@ -237,7 +262,8 @@ public final class DiscordMailBot {
                 if ("READY".equals(string(envelope, "t"))) {
                     online = true;
                     consecutiveFailures = 0;
-                    CyberServer.LOGGER.info("Discord Post Office connected; /mailpanel is available");
+                    CyberServer.LOGGER.info("Discord Post Office Gateway connected");
+                    registerPanelCommand();
                 } else if ("INTERACTION_CREATE".equals(string(envelope, "t"))) {
                     JsonObject interaction = object(envelope, "d");
                     if (interaction != null) interaction(interaction);
@@ -310,6 +336,15 @@ public final class DiscordMailBot {
         int type = integer(body, "type");
         JsonObject data = object(body, "data");
         if (data == null) return;
+        boolean mailInteraction = (type == 2 && "mailpanel".equals(string(data, "name")))
+                || (type == 3 && COMPOSE.equals(string(data, "custom_id")))
+                || (type == 5 && SUBMIT.equals(string(data, "custom_id")));
+        if (!mailInteraction) return;
+        if (!config.mailChannelId().isBlank()
+                && !config.mailChannelId().equals(string(body, "channel_id"))) {
+            callback(body, messageResponse("Use the island post office in <#" + config.mailChannelId() + ">.", true));
+            return;
+        }
 
         if (type == 2 && "mailpanel".equals(string(data, "name"))) {
             JsonObject member = object(body, "member");
@@ -325,7 +360,8 @@ public final class DiscordMailBot {
 
     private static boolean canManageGuild(String permissions) {
         try {
-            return new BigInteger(permissions).testBit(5); // 1 << 5
+            BigInteger bits = new BigInteger(permissions);
+            return bits.testBit(3) || bits.testBit(5); // Administrator or Manage Guild
         } catch (NumberFormatException ex) {
             return false;
         }
@@ -340,7 +376,8 @@ public final class DiscordMailBot {
         Map<String, String> fields = modalFields(data);
 
         String recipient = fields.getOrDefault("recipient", "").trim();
-        String message = fields.getOrDefault("message", "").trim();
+        // Minecraft letter text is single-line. Normalise Discord paragraphs instead of rejecting them.
+        String message = fields.getOrDefault("message", "").replace('\r', ' ').replace('\n', ' ').trim();
         if (!discordId.matches("[0-9]{15,22}") || !validText(sender, 32)
                 || !recipient.matches("[A-Za-z0-9_]{3,16}")
                 || !validText(message, 256)) {
@@ -530,7 +567,7 @@ public final class DiscordMailBot {
                 response, false, "Discord interaction");
     }
 
-    private void post(String endpoint, JsonObject data, boolean authenticate,
+    private CompletableFuture<Integer> post(String endpoint, JsonObject data, boolean authenticate,
                       String description) {
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(endpoint))
                 .timeout(Duration.ofSeconds(10))
@@ -540,9 +577,9 @@ public final class DiscordMailBot {
         if (authenticate) {
             request.header("Authorization", "Bot " + config.token());
         }
-        http.sendAsync(request.build(), HttpResponse.BodyHandlers.discarding())
-                .whenComplete((response, error) -> {
-                    if (!running) return;
+        return http.sendAsync(request.build(), HttpResponse.BodyHandlers.discarding())
+                .handle((response, error) -> {
+                    if (!running) return 0;
                     if (error != null) {
                         CyberServer.LOGGER.warn("{} request failed: {}",
                                 description, error.getClass().getSimpleName());
@@ -550,6 +587,7 @@ public final class DiscordMailBot {
                         CyberServer.LOGGER.warn("{} request returned HTTP {}",
                                 description, response.statusCode());
                     }
+                    return error == null ? response.statusCode() : 0;
                 });
     }
 

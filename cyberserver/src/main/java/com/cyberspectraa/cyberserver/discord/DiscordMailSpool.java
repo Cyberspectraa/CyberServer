@@ -26,6 +26,22 @@ final class DiscordMailSpool {
         this.base = base;
     }
 
+    /** Token-free, bounded status check; never reads letter bodies. */
+    String status() {
+        Path incoming = base.resolve("incoming");
+        if (!Files.isDirectory(incoming)) return "0 queued letters";
+        int count = 0;
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(incoming, "*.json")) {
+            for (Path entry : entries) {
+                if (Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) count++;
+                if (count >= MAX_OUTSTANDING) return MAX_OUTSTANDING + "+ queued letters (full)";
+            }
+            return count + " queued letters";
+        } catch (IOException ex) {
+            return "queue unavailable";
+        }
+    }
+
     enum QueueResult {
         QUEUED, ALREADY_SUBMITTED, BUSY
     }

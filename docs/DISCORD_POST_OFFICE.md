@@ -1,3 +1,13 @@
+# Current update: CyberServer 0.2.10
+
+Install alongside the current CyberLife bundle on the dedicated server. The bundle retains mod ID cybernpc and its physical postal importer. Do not install the old standalone CyberNpc or start the old Node prototype.
+
+The existing private config remains config/cyberserver/discord-mail.properties. Existing credentials and queue files stay unchanged. Optional setting `mail_channel_id=` (or environment variable CYBERSERVER_DISCORD_MAIL_CHANNEL_ID) restricts both /mailpanel and letter interactions to one Discord channel; blank allows any channel in the configured guild. Add it manually to existing files if wanted. Bot tokens must remain private. Restart the dedicated server after edits.
+
+Use /cadmin server discordmail setup to find/check the private settings and /cadmin server discordmail status for Gateway connection, actual /mailpanel registration result and queued-letter count. Registration retries transient failures; a permanent permissions failure requires correction and restart. Use /cadmin npc discordmail status to verify automatic Drop Box routing; no manual bind command is needed in current CyberNpc. In Discord, staff post the letter panel with /mailpanel. Discord multiline letters are normalised into the existing single-line Minecraft letter format.
+
+The bot remains dedicated-server-only. No chat relay, account linking, new bot dependency or public inbound port is added. Test with the actual Discord application, not an integrated test world. The legacy guide follows below; its old version numbers and bind commands are historical.
+
 # Fractured Island Discord Post Office (CyberServer 0.2.7)
 
 This version hosts a Discord bot **inside CyberServer itself**. There is no

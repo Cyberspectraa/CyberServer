@@ -22,7 +22,7 @@ import java.util.Properties;
  * panels. Settings from the older flat file are migrated without overwriting
  * any settings a server owner has already configured.
  */
-public record DiscordMailConfig(String token, String guildId, String applicationId, Path spoolDir) {
+public record DiscordMailConfig(String token, String guildId, String applicationId, String mailChannelId, Path spoolDir) {
     private static final String FOLDER = "cyberserver";
     private static final String FILENAME = "discord-mail.properties";
     private static final String LEGACY_FILENAME = "cyberserver-discord-mail.properties";
@@ -74,6 +74,7 @@ public record DiscordMailConfig(String token, String guildId, String application
             defaults.setProperty("bot_token", "");
             defaults.setProperty("guild_id", "");
             defaults.setProperty("application_id", "");
+            defaults.setProperty("mail_channel_id", "");
             try (Writer writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
                 defaults.store(writer, "CyberServer Discord Post Office - private server settings");
@@ -113,10 +114,14 @@ public record DiscordMailConfig(String token, String guildId, String application
         boolean app = setting("CYBERSERVER_DISCORD_APPLICATION_ID",
                 settings, "application_id").matches("[0-9]{15,22}");
 
+        String channel = setting("CYBERSERVER_DISCORD_MAIL_CHANNEL_ID", settings, "mail_channel_id");
+        String channelStatus = channel.isBlank() ? "any guild channel"
+                : channel.matches("[0-9]{15,22}") ? "restricted" : "invalid";
         return "Discord config: " + configPath() + " | enabled=" + enabled
                 + " | token=" + (token ? "set" : "missing")
                 + " | guild ID=" + (guild ? "set" : "missing/invalid")
                 + " | application ID=" + (app ? "set" : "missing/invalid")
+                + " | mail channel=" + channelStatus
                 + ". Restart the dedicated server after changing settings.";
     }
 
@@ -151,6 +156,11 @@ public record DiscordMailConfig(String token, String guildId, String application
         String application = setting("CYBERSERVER_DISCORD_APPLICATION_ID",
                 settings, "application_id");
 
+        String channel = setting("CYBERSERVER_DISCORD_MAIL_CHANNEL_ID", settings, "mail_channel_id");
+        if (!channel.isBlank() && !channel.matches("[0-9]{15,22}")) {
+            CyberServer.LOGGER.warn("Discord mail channel ID is invalid; edit {}", configPath());
+            return null;
+        }
         if (token.isBlank() || !guild.matches("[0-9]{15,22}")
                 || !application.matches("[0-9]{15,22}")) {
             CyberServer.LOGGER.warn(
@@ -161,8 +171,12 @@ public record DiscordMailConfig(String token, String guildId, String application
 
         // Keep the existing physical mail queue location unchanged. CyberNpc
         // reads the identical directory; changing this would strand letters.
-        return new DiscordMailConfig(token, guild, application,
+        return new DiscordMailConfig(token, guild, application, channel,
                 FMLPaths.CONFIGDIR.get().resolve("cybernpc-discord-mail"));
+    }
+
+    @Override public String toString() {
+        return "DiscordMailConfig[credentials redacted]";
     }
 
     private static String setting(String env, Properties settings, String property) {
